@@ -23,7 +23,7 @@ type CredentialEntry struct {
 	// EnvVar is the environment variable name to read the credential from.
 	EnvVar string `json:"env_var"`
 
-	// InjectorType is one of: "bearer", "api_key", "gcloud".
+	// InjectorType is one of: "bearer", "basic", "api_key", "gcloud".
 	InjectorType string `json:"injector"`
 
 	// Params holds injector-specific parameters (e.g., "header_name" for api_key).
@@ -37,6 +37,7 @@ type CredentialEntry struct {
 
 var validInjectorTypes = map[string]bool{
 	"bearer":  true,
+	"basic":   true,
 	"api_key": true,
 	"gcloud":  true,
 }
@@ -53,7 +54,7 @@ func ParseConfig(data []byte) (*CredentialConfig, error) {
 			return nil, fmt.Errorf("credential entry %d: env_var is required", i)
 		}
 		if !validInjectorTypes[entry.InjectorType] {
-			return nil, fmt.Errorf("credential entry %d (%s): invalid injector type %q (valid: bearer, api_key, gcloud)", i, entry.EnvVar, entry.InjectorType)
+			return nil, fmt.Errorf("credential entry %d (%s): invalid injector type %q (valid: bearer, basic, api_key, gcloud)", i, entry.EnvVar, entry.InjectorType)
 		}
 		if len(entry.Domains) == 0 {
 			return nil, fmt.Errorf("credential entry %d (%s): at least one domain is required", i, entry.EnvVar)
@@ -116,6 +117,11 @@ func BuildFromConfig(cfg *CredentialConfig) (*Store, *TokenVendor, map[string][]
 		switch entry.InjectorType {
 		case "bearer":
 			injector = &BearerInjector{Token: value}
+		case "basic":
+			injector = &BasicInjector{
+				Username: entry.Params["username"],
+				Token:    value,
+			}
 		case "api_key":
 			injector = &APIKeyInjector{
 				HeaderName: entry.Params["header_name"],
@@ -180,6 +186,12 @@ func injectorDescription(entry CredentialEntry) string {
 	switch entry.InjectorType {
 	case "bearer":
 		return "Bearer token"
+	case "basic":
+		username := entry.Params["username"]
+		if username == "" {
+			username = "x-access-token"
+		}
+		return fmt.Sprintf("Basic auth (username=%s)", username)
 	case "api_key":
 		return entry.Params["header_name"]
 	case "gcloud":

@@ -1,6 +1,7 @@
 package credentials
 
 import (
+	"encoding/base64"
 	"log"
 	"net/http"
 )
@@ -59,5 +60,29 @@ func (a *APIKeyInjector) Inject(req *http.Request) bool {
 		return false
 	}
 	req.Header.Set(a.HeaderName, a.Key)
+	return true
+}
+
+// BasicInjector injects an Authorization: Basic header using the provided
+// username and token. This is required for git smart HTTP (clone/fetch/push)
+// which uses Basic auth — Bearer tokens are rejected by git servers.
+//
+// For GitHub: use username "x-access-token" with a PAT as the token.
+// The default username is "x-access-token" if Username is empty.
+type BasicInjector struct {
+	Username string
+	Token    string
+}
+
+func (b *BasicInjector) Inject(req *http.Request) bool {
+	if !validateRequest(req, "BasicInjector") {
+		return false
+	}
+	username := b.Username
+	if username == "" {
+		username = "x-access-token"
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(username + ":" + b.Token))
+	req.Header.Set("Authorization", "Basic "+encoded)
 	return true
 }
