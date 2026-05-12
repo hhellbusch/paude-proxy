@@ -488,15 +488,37 @@ func New(cfg Config) *http.Server {
 				}
 			}
 
-			// Suppress proxy identity headers
-			req.Header.Del("Via")
-			req.Header.Del("X-Forwarded-For")
+		// Suppress proxy identity headers
+		req.Header.Del("Via")
+		req.Header.Del("X-Forwarded-For")
 
-			return req, nil
-		},
-	)
+		return req, nil
+	},
+)
 
-	return &http.Server{
+// Log upstream response status codes so we can see what the server
+// returns after credential injection. 4xx/5xx are always logged;
+// 2xx/3xx only in verbose mode. This is the primary diagnostic tool
+// for debugging "credentials are being injected but git still fails".
+proxy.OnResponse().DoFunc(
+	func(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
+		if resp == nil || ctx == nil || ctx.Req == nil || ctx.Req.URL == nil {
+			return resp
+		}
+		host := ctx.Req.URL.Host
+		path := ctx.Req.URL.Path
+		method := ctx.Req.Method
+		status := resp.StatusCode
+		if status >= 400 {
+			log.Printf("UPSTREAM_ERROR status=%d method=%s host=%s path=%s", status, method, host, path)
+		} else if cfg.Verbose {
+			log.Printf("UPSTREAM_OK status=%d method=%s host=%s path=%s", status, method, host, path)
+		}
+		return resp
+	},
+)
+
+return &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           proxy,
 		ReadHeaderTimeout: 10 * time.Second,
