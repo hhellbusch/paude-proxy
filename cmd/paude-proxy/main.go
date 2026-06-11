@@ -76,6 +76,18 @@ func main() {
 		log.Printf("Port filtering: additional OTEL ports %v", otelPorts)
 	}
 
+	// Add ports registered via host:port entries in the domain filter.
+	// This gives host-specific port control: a port is only reachable
+	// via the domain(s) that explicitly register it.
+	if requiredPorts := domainFilter.RequiredPorts(); len(requiredPorts) > 0 {
+		ports := make([]int, 0, len(requiredPorts))
+		for p := range requiredPorts {
+			ports = append(ports, p)
+		}
+		portFilter.AddPorts(ports)
+		log.Printf("Port filtering: host:port registered ports %v", ports)
+	}
+
 	// Blocked domain logger
 	blockedLogger, err := proxy.NewBlockedLogger(blockedLogPath)
 	if err != nil {

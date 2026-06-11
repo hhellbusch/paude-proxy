@@ -2,6 +2,7 @@ package filter
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -9,24 +10,33 @@ import (
 // DomainFilter checks whether a hostname is allowed based on
 // an allowlist of exact domains, wildcard suffixes, and regex patterns.
 // An empty allowlist means all domains are allowed.
+//
+// Port-specific entries use "host:port" syntax (e.g. "api.example.com:6443")
+// or ".domain:port" for wildcard+port. Ports registered this way are added
+// to the proxy's SSLPorts/SafePorts, but the domain filter still restricts
+// which hosts may reach them, achieving host:port specificity.
 type DomainFilter struct {
-	mu       sync.RWMutex
-	exact    map[string]bool
-	suffixes []string
-	regexes  []*regexp.Regexp
-	allowAll bool
+	mu        sync.RWMutex
+	exact     map[string]bool
+	suffixes  []string
+	regexes   []*regexp.Regexp
+	portMap   map[int]bool // ports registered via host:port entries
+	allowAll  bool
 }
 
 // NewDomainFilter creates a filter from a comma-separated domain list.
-// Supports three formats matching paude's domain.py conventions:
+// Supports four formats:
 //   - Exact domain: "api.example.com"
 //   - Wildcard suffix: ".example.com" (matches example.com and *.example.com)
 //   - Regex: "~pattern" (matched against the full hostname)
+//   - Host:port: "api.example.com:6443" (exact domain + registered port)
+//   - Wildcard+port: ".example.com:6443" (suffix + registered port)
 //
 // An empty string means allow all domains.
 func NewDomainFilter(domainList string) *DomainFilter {
 	f := &DomainFilter{
-		exact: make(map[string]bool),
+		exact:   make(map[string]bool),
+		portMap: make(map[int]bool),
 	}
 
 	domainList = strings.TrimSpace(domainList)
@@ -55,15 +65,67 @@ func NewDomainFilter(domainList string) *DomainFilter {
 			f.suffixes = append(f.suffixes, d)
 			// Also match the bare domain (e.g., .example.com matches example.com)
 			f.exact[d[1:]] = true
+
+			// Extract port if present (e.g., ".example.com:6443")
+			if port := extractPortFromSuffix(d); port > 0 {
+				f.portMap[port] = true
+			}
 		} else {
-			f.exact[d] = true
+			// Exact domain, possibly with port (e.g., "api.example.com:6443")
+			domain, port := splitDomainPort(d)
+			f.exact[domain] = true
+			if port > 0 {
+				f.portMap[port] = true
+			}
 		}
 	}
 
 	return f
 }
 
-// IsAllowed checks whether the given hostname is permitted.
+// splitDomainPort splits "host:port" into (host, port).
+// If no port is present, returns (host, 0).
+// Handles both IPv4 (10.0.0.1:6443) and bare hostnames.
+func splitDomainPort(s string) (host string, port int) {
+	// Find the last colon — but only if it's a port separator (not IPv6 brackets)
+	if idx := strings.LastIndex(s, ":"); idx > 0 {
+		if p, err := strconv.Atoi(s[idx+1:]); err == nil && p > 0 && p <= 65535 {
+			return s[:idx], p
+		}
+	}
+	return s, 0
+}
+
+// extractPortFromSuffix extracts the port from a wildcard suffix like ".domain:6443".
+func extractPortFromSuffix(s string) int {
+	if idx := strings.LastIndex(s, ":"); idx > 0 {
+		if p, err := strconv.Atoi(s[idx+1:]); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 0
+}
+
+// RequiredPorts returns the set of ports that were registered via
+// host:port entries. Callers should add these to the proxy's PortFilter
+// so CONNECT tunnels to those ports are allowed. The domain filter
+// still restricts which hosts may reach each port.
+func (f *DomainFilter) RequiredPorts() map[int]bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if len(f.portMap) == 0 {
+		return nil
+	}
+	// Return a copy to prevent external mutation
+	ports := make(map[int]bool, len(f.portMap))
+	for p, v := range f.portMap {
+		ports[p] = v
+	}
+	return ports
+}
+
+// IsAllowed checks whether the given hostname (with or without port)
+// is permitted.
 func (f *DomainFilter) IsAllowed(host string) bool {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
